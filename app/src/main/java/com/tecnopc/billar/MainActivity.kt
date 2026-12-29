@@ -1,0 +1,227 @@
+package com.tecnopc.billar
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
+import org.json.JSONObject
+
+class MainActivity : Activity() {
+    private var updating = false
+    private val installAction = "com.tecnopc.billar.INSTALL"
+
+    // Respuesta de Android mientras instala la actualizacion
+    private val installReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999)) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    @Suppress("DEPRECATION")
+                    val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    if (confirm != null) startActivity(confirm)
+                }
+                PackageInstaller.STATUS_SUCCESS -> toast("Actualización instalada")
+                else -> toast("No se instaló la actualización")
+            }
+        }
+    }
+
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val green = Color.rgb(57, 255, 75)
+        val prefs = getSharedPreferences("billar", Context.MODE_PRIVATE)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(8, 20, 14))
+            setOnApplyWindowInsetsListener { v, i ->
+                @Suppress("DEPRECATION")
+                v.setPadding(dp(8), i.systemWindowInsetTop + dp(6), dp(8), i.systemWindowInsetBottom + dp(6))
+                i
+            }
+        }
+        val score = TextView(this).apply {
+            setTextColor(green)
+            textSize = 16f
+            gravity = Gravity.CENTER
+        }
+        root.addView(score)
+
+        val table = PoolView(this) { shots, left, won ->
+            var best = prefs.getInt("record", 0)
+            if (won && (best == 0 || shots < best)) {
+                best = shots
+                prefs.edit().putInt("record", best).apply()
+            }
+            val record = if (best == 0) "-" else best.toString()
+            score.text = if (won) "¡Ganaste en $shots tiros! Récord: $record"
+            else "Tiros: $shots   Bolas: $left   Récord: $record"
+        }
+        root.addView(table, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val buttons = LinearLayout(this)
+        fun button(s: String, action: () -> Unit) {
+            val b = Button(this).apply {
+                text = s
+                isAllCaps = false
+                setOnClickListener { action() }
+            }
+            buttons.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        button("Nueva partida") {
+            AlertDialog.Builder(this)
+                .setTitle("¿Empezar de nuevo?")
+                .setPositiveButton("Sí") { _, _ -> table.restart() }
+                .setNegativeButton("No", null)
+                .show()
+        }
+        button("↻ Actualizar") { checkUpdate(true) }
+        root.addView(buttons)
+        setContentView(root)
+
+        val filter = IntentFilter(installAction)
+        if (Build.VERSION.SDK_INT >= 33)
+            registerReceiver(installReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(installReceiver, filter)
+        // Al abrir el juego avisa solo si hay una version nueva
+        checkUpdate(false)
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(installReceiver)
+        super.onDestroy()
+    }
+
+    private fun buildNumber(version: String) = version.substringAfterLast('.').toIntOrNull() ?: 0
+
+    private fun checkUpdate(manual: Boolean) {
+        if (manual) toast("Buscando actualizaciones...")
+        thread {
+            try {
+                val link = URL("https://api.github.com/repos/luispccoloma-creator/TECNO-PC-BILLAR/releases/latest")
+                val connection = link.openConnection() as HttpURLConnection
+                connection.connectTimeout = 15000
+                connection.readTimeout = 15000
+                val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                val latest = json.getString("tag_name").removePrefix("v")
+                val apk = json.getJSONArray("assets").getJSONObject(0).getString("browser_download_url")
+                @Suppress("DEPRECATION")
+                val installed = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (buildNumber(latest) > buildNumber(installed)) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Hay una actualización")
+                            .setMessage("Versión nueva: $latest\nTu versión: $installed")
+                            .setPositiveButton("Actualizar") { _, _ -> downloadAndInstall(apk) }
+                            .setNegativeButton("Más tarde", null)
+                            .show()
+                    } else if (manual) {
+                        toast("Ya tienes la última versión ($installed)")
+                    }
+                }
+            } catch (e: Exception) {
+                if (manual) runOnUiThread { toast("No se pudo buscar. Revisa tu Internet.") }
+            }
+        }
+    }
+
+    private fun downloadAndInstall(apk: String) {
+        if (!packageManager.canRequestPackageInstalls()) {
+            toast("Activa el permiso y vuelve a tocar Actualizar")
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")))
+            return
+        }
+        if (updating) return
+        updating = true
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = true
+        }
+        val status = TextView(this).apply {
+            text = "Conectando..."
+            gravity = Gravity.CENTER
+            textSize = 16f
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(16))
+            addView(bar, LinearLayout.LayoutParams(-1, -2))
+            addView(status)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Descargando actualización")
+            .setView(panel)
+            .setCancelable(false)
+            .show()
+        thread {
+            try {
+                val installer = packageManager.packageInstaller
+                val id = installer.createSession(
+                    PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL))
+                installer.openSession(id).use { session ->
+                    val connection = URL(apk).openConnection() as HttpURLConnection
+                    connection.connectTimeout = 15000
+                    connection.readTimeout = 30000
+                    connection.inputStream.use { input ->
+                        session.openWrite("update.apk", 0, -1).use { output ->
+                            val total = connection.contentLengthLong
+                            val buffer = ByteArray(64 * 1024)
+                            var done = 0L
+                            var shown = -1
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                                done += count
+                                if (total > 0) {
+                                    val percent = (done * 100 / total).toInt()
+                                    if (percent != shown) {
+                                        shown = percent
+                                        runOnUiThread {
+                                            bar.isIndeterminate = false
+                                            bar.progress = percent
+                                            status.text = "$percent %  (${done / 1048576} de ${total / 1048576} MB)"
+                                        }
+                                    }
+                                }
+                            }
+                            session.fsync(output)
+                        }
+                    }
+                    var flags = PendingIntent.FLAG_UPDATE_CURRENT
+                    if (Build.VERSION.SDK_INT >= 31) flags = flags or PendingIntent.FLAG_MUTABLE
+                    val result = PendingIntent.getBroadcast(this, id,
+                        Intent(installAction).setPackage(packageName), flags)
+                    session.commit(result.intentSender)
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Falló la descarga. Inténtalo otra vez.") }
+            } finally {
+                updating = false
+                runOnUiThread { if (!isFinishing && !isDestroyed) dialog.dismiss() }
+            }
+        }
+    }
+}
