@@ -43,7 +43,8 @@ class Online(private val table: PoolView, private val toast: (String) -> Unit) {
         table.canPlay = { code == null || (players > 1 && turn == me) }
         table.onShot = { vx, vy ->
             if (code != null) send(JSONObject().put("t", "tiro")
-                .put("vx", vx.toDouble()).put("vy", vy.toDouble()))
+                .put("vx", vx.toDouble()).put("vy", vy.toDouble())
+                .put("ex", table.spinX.toDouble()).put("ey", table.spinY.toDouble()))
         }
         table.onStop = { potted, cueIn ->
             if (code != null) {
@@ -138,7 +139,8 @@ class Online(private val table: PoolView, private val toast: (String) -> Unit) {
         seq = g.getLong("seq")
         if (g.getInt("por") == me) return
         if (g.getString("t") == "tiro") {
-            table.remoteShot(g.getDouble("vx").toFloat(), g.getDouble("vy").toFloat())
+            table.remoteShot(g.getDouble("vx").toFloat(), g.getDouble("vy").toFloat(),
+                g.optDouble("ex", 0.0).toFloat(), g.optDouble("ey", 0.0).toFloat())
         } else {
             turn = g.getInt("turno")
             g.getString("puntos").split(",").forEachIndexed { i, p -> points[i] = p.toInt() }

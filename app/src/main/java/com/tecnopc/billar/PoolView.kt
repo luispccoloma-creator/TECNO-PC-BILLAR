@@ -37,6 +37,14 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
     private val balls = mutableListOf<Ball>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var scale = 1f
+    // Efecto: punto donde el taco golpea la bola blanca (-1 a 1)
+    var spinX = 0f
+        private set
+    var spinY = 0f // positivo = arriba
+        private set
+    private var spinning = false
+    private var side = 0f
+    private var follow = 0f
     // Conexion con el juego en linea
     var canPlay: () -> Boolean = { true }
     var onShot: (Float, Float) -> Unit = { _, _ -> }
@@ -110,6 +118,8 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
                 H * 0.28f - row * (R * 1.74f)))
         }
         shots = 0
+        spinX = 0f
+        spinY = 0f
         moving = false
         pending = null
         charging = false
@@ -151,7 +161,9 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         refresh()
     }
 
-    fun remoteShot(vx: Float, vy: Float) {
+    fun remoteShot(vx: Float, vy: Float, ex: Float, ey: Float) {
+        side = ex
+        follow = ey
         moving = false
         pending?.let { load(it) }
         remote = true
@@ -194,13 +206,17 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         val y = (e.y - offY) / scale
         when (e.action) {
             MotionEvent.ACTION_DOWN -> {
-                charging = x > W + 36
+                spinning = hypot(x - (W + 75), y - H * 0.88f) < 55f
+                if (spinning) setSpin(x, y)
+                charging = !spinning && x > W + 36
                 chargeStart = y
                 // Tocar no mueve el taco: solo guarda donde esta el dedo
                 touchAngle = angle(x, y)
             }
             MotionEvent.ACTION_MOVE -> {
-                if (charging) {
+                if (spinning) {
+                    setSpin(x, y)
+                } else if (charging) {
                     power = ((y - chargeStart) / MAX_PULL).coerceIn(0f, 1f)
                 } else {
                     turn(x, y)
@@ -220,6 +236,19 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         return true
     }
 
+    private fun setSpin(x: Float, y: Float) {
+        var dx = (x - (W + 75)) / 30f
+        var dy = (H * 0.88f - y) / 30f
+        val d = hypot(dx, dy)
+        if (d > 1f) {
+            dx /= d
+            dy /= d
+        }
+        // Cerca del centro se queda sin efecto
+        spinX = if (d < 0.2f) 0f else dx
+        spinY = if (d < 0.2f) 0f else dy
+    }
+
     // Angulo del dedo alrededor de la bola blanca
     private fun angle(x: Float, y: Float) = atan2(y - balls[0].y, x - balls[0].x)
 
@@ -237,6 +266,8 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
 
     private fun shoot() {
         remote = false
+        side = spinX
+        follow = spinY
         leftBefore = remaining()
         saved = balls.map { Triple(it.x, it.y, it.inPocket) }
         savedShots = shots
@@ -248,6 +279,8 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         last = System.nanoTime()
         report()
         onShot(balls[0].vx, balls[0].vy)
+        spinX = 0f
+        spinY = 0f
     }
 
     private fun step(dt: Float) {
@@ -264,10 +297,20 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
                 continue
             }
             // Rebote en las bandas
+            val wallX = if (b.x < R) 1f else if (b.x > W - R) -1f else 0f
+            val wallY = if (b.y < R) 1f else if (b.y > H - R) -1f else 0f
             if (b.x < R) { b.x = R; b.vx = -b.vx * 0.88f }
             if (b.x > W - R) { b.x = W - R; b.vx = -b.vx * 0.88f }
             if (b.y < R) { b.y = R; b.vy = -b.vy * 0.88f }
             if (b.y > H - R) { b.y = H - R; b.vy = -b.vy * 0.88f }
+
+            // El efecto lateral desvia la blanca al tocar la banda
+            if (b.number == 0 && (wallX != 0f || wallY != 0f)) {
+                val s = hypot(b.vx, b.vy)
+                b.vx += wallY * side * s * 0.35f
+                b.vy -= wallX * side * s * 0.35f
+                side *= 0.6f
+            }
 
             // Rozamiento del pano
             val speed = hypot(b.vx, b.vy)
@@ -295,6 +338,8 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
             b.y += ny * overlap
             val hit = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny
             if (hit > 0) {
+                val beforeX = a.vx
+                val beforeY = a.vy
                 val now = System.currentTimeMillis()
                 if (hit > 40f && now - lastClack > 45) {
                     lastClack = now
@@ -305,6 +350,12 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
                 a.vy -= push * ny
                 b.vx += push * nx
                 b.vy += push * ny
+                // Arriba: la blanca sigue. Abajo: regresa
+                if (i == 0 && follow != 0f) {
+                    a.vx += beforeX * follow * 0.45f
+                    a.vy += beforeY * follow * 0.45f
+                    follow = 0f
+                }
             }
         }
     }
@@ -351,6 +402,7 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         balls.filter { !it.inPocket }.forEach { drawBall(canvas, it) }
         if (!moving && remaining() > 0 && canPlay()) drawAim(canvas)
         drawPowerBar(canvas)
+        drawSpin(canvas)
 
         canvas.restore()
         if (moving) postInvalidateOnAnimation()
@@ -541,6 +593,32 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         canvas.drawLine(cue.x - aimX * (back + 22), cue.y - aimY * (back + 22),
             cue.x - aimX * (back + length), cue.y - aimY * (back + length), paint)
         paint.style = Paint.Style.FILL
+    }
+
+    // Bola pequena para elegir el efecto
+    private fun drawSpin(canvas: Canvas) {
+        val x = W + 75
+        val y = H * 0.88f
+        paint.style = Paint.Style.FILL
+        paint.color = Color.WHITE
+        canvas.drawCircle(x, y, 34f, paint)
+        paint.color = Color.argb(70, 0, 0, 0)
+        canvas.drawRect(x - 34, y - 1, x + 34, y + 1, paint)
+        canvas.drawRect(x - 1, y - 34, x + 1, y + 34, paint)
+        paint.color = Color.rgb(220, 30, 40)
+        canvas.drawCircle(x + spinX * 26, y - spinY * 26, 8f, paint)
+        paint.color = Color.WHITE
+        paint.textSize = 20f
+        paint.textAlign = Paint.Align.CENTER
+        canvas.drawText("Efecto", x, y - 46, paint)
+        val name = when {
+            spinY > 0.3f -> "Arriba"
+            spinY < -0.3f -> "Abajo"
+            spinX > 0.3f -> "Derecha"
+            spinX < -0.3f -> "Izquierda"
+            else -> "Centro"
+        }
+        canvas.drawText(name, x, y + 60, paint)
     }
 
     // Barra de fuerza: se jala hacia abajo y se suelta
