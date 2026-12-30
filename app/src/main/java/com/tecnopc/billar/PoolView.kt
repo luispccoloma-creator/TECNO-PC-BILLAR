@@ -387,6 +387,47 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         canvas.drawCircle(b.x - 5, b.y - 6, 3f, paint)
     }
 
+    // Camino de la bola golpeada: dorado, o verde si va a una tronera
+    private fun drawTargetPath(canvas: Canvas, target: Ball, hitX: Float, hitY: Float) {
+        val d = hypot(target.x - hitX, target.y - hitY)
+        if (d == 0f) return
+        val dx = (target.x - hitX) / d
+        val dy = (target.y - hitY) / d
+        var x = target.x
+        var y = target.y
+        var pocket: Pair<Float, Float>? = null
+        var t = 0f
+        while (t < H * 1.2f) {
+            x = target.x + dx * t
+            y = target.y + dy * t
+            pocket = pockets.firstOrNull { hypot(x - it.first, y - it.second) < POCKET }
+            if (pocket != null || x < R || x > W - R || y < R || y > H - R) break
+            if (balls.drop(1).any { it !== target && !it.inPocket && hypot(it.x - x, it.y - y) < 2 * R }) break
+            t += 1f
+        }
+        val color = if (pocket != null) Color.rgb(57, 255, 110) else Color.rgb(255, 200, 40)
+        val endX = pocket?.first ?: x
+        val endY = pocket?.second ?: y
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        // Resplandor suave y linea brillante encima
+        paint.color = color
+        paint.alpha = 80
+        paint.strokeWidth = 11f
+        canvas.drawLine(target.x, target.y, endX, endY, paint)
+        paint.alpha = 255
+        paint.strokeWidth = 4f
+        canvas.drawLine(target.x, target.y, endX, endY, paint)
+        canvas.drawCircle(target.x, target.y, R + 4, paint)
+        if (pocket != null) canvas.drawCircle(endX, endY, POCKET + 8, paint)
+
+        // Deja el pincel como estaba para la linea blanca
+        paint.strokeCap = Paint.Cap.BUTT
+        paint.strokeWidth = 2f
+        paint.color = Color.argb(220, 255, 255, 255)
+    }
+
     // Guia de tiro y taco
     private fun drawAim(canvas: Canvas) {
         val cue = balls[0]
@@ -398,11 +439,15 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
             val x = cue.x + aimX * t
             val y = cue.y + aimY * t
             if (x < R || x > W - R || y < R || y > H - R) break
-            if (balls.drop(1).any { !it.inPocket && hypot(it.x - x, it.y - y) < 2 * R }) {
+            val target = balls.drop(1).firstOrNull {
+                !it.inPocket && hypot(it.x - x, it.y - y) < 2 * R
+            }
+            if (target != null) {
                 canvas.drawCircle(x, y, R, paint)
+                drawTargetPath(canvas, target, x, y)
                 break
             }
-            t += 4f
+            t += 1f
         }
         canvas.drawLine(cue.x + aimX * R, cue.y + aimY * R, cue.x + aimX * t, cue.y + aimY * t, paint)
 
