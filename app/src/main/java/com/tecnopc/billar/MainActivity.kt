@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.content.pm.PackageInstaller
 import android.graphics.Color
 import android.net.Uri
@@ -29,6 +30,13 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private var updating = false
     private var online: Online? = null
+    private var arrange: (Boolean) -> Unit = {}
+
+    // Al girar el movil no se reinicia la partida
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        arrange(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    }
     private val installAction = "com.tecnopc.billar.INSTALL"
 
     // Respuesta de Android mientras instala la actualizacion
@@ -59,7 +67,8 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(8, 20, 14))
             setOnApplyWindowInsetsListener { v, i ->
                 @Suppress("DEPRECATION")
-                v.setPadding(dp(8), i.systemWindowInsetTop + dp(6), dp(8), i.systemWindowInsetBottom + dp(6))
+                v.setPadding(i.systemWindowInsetLeft + dp(8), i.systemWindowInsetTop + dp(6),
+                    i.systemWindowInsetRight + dp(8), i.systemWindowInsetBottom + dp(6))
                 i
             }
         }
@@ -164,6 +173,13 @@ class MainActivity : Activity() {
             }
         }
         root.addView(buttons)
+        // En horizontal los botones suben junto al marcador
+        arrange = { wide ->
+            (buttons.parent as LinearLayout).removeView(buttons)
+            if (wide) header.addView(buttons, LinearLayout.LayoutParams(dp(300), -2))
+            else root.addView(buttons, LinearLayout.LayoutParams(-1, -2))
+        }
+        arrange(resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
         setContentView(root)
 
         val filter = IntentFilter(installAction)

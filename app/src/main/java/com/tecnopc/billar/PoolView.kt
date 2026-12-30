@@ -37,6 +37,10 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
     private val balls = mutableListOf<Ball>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var scale = 1f
+    private var land = false
+    private var panelScale = 1f
+    private var panelX = 0f
+    private var panelY = 0f
     // Efecto: punto donde el taco golpea la bola blanca (-1 a 1)
     var spinX = 0f
         private set
@@ -194,30 +198,48 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
-        val border = 40f
-        scale = min(w / (W + border * 2 + BAR), h / (H + border * 2))
-        offX = (w - (W + BAR) * scale) / 2
-        offY = (h - H * scale) / 2
+        land = w > h
+        if (land) {
+            // Mesa acostada y controles mas pequenos a la derecha
+            scale = min(w / (H + 140), h / (W + 80))
+            offX = (w - (H + 60) * scale) / 2
+            offY = (h - W * scale) / 2
+            panelScale = 0.78f
+            panelX = H + 44 - (W + 40) * panelScale
+            panelY = W / 2 - 585 * panelScale
+        } else {
+            scale = min(w / (W + 80 + BAR), h / (H + 80))
+            offX = (w - (W + BAR) * scale) / 2
+            offY = (h - H * scale) / 2
+            panelScale = 1f
+            panelX = 0f
+            panelY = 0f
+        }
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (moving || remaining() == 0 || !canPlay()) return true
-        val x = (e.x - offX) / scale
-        val y = (e.y - offY) / scale
+        val sx = (e.x - offX) / scale
+        val sy = (e.y - offY) / scale
+        // Posicion en la mesa y en los controles
+        val x = if (land) W - sy else sx
+        val y = if (land) sx else sy
+        val u = (sx - panelX) / panelScale
+        val v = (sy - panelY) / panelScale
         when (e.action) {
             MotionEvent.ACTION_DOWN -> {
-                spinning = hypot(x - (W + 75), y - H * 0.88f) < 55f
-                if (spinning) setSpin(x, y)
-                charging = !spinning && x > W + 36
-                chargeStart = y
+                spinning = hypot(u - (W + 75), v - H * 0.88f) < 55f
+                if (spinning) setSpin(u, v)
+                charging = !spinning && u > W + 36
+                chargeStart = v
                 // Tocar no mueve el taco: solo guarda donde esta el dedo
                 touchAngle = angle(x, y)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (spinning) {
-                    setSpin(x, y)
+                    setSpin(u, v)
                 } else if (charging) {
-                    power = ((y - chargeStart) / MAX_PULL).coerceIn(0f, 1f)
+                    power = ((v - chargeStart) / MAX_PULL).coerceIn(0f, 1f)
                 } else {
                     turn(x, y)
                 }
@@ -398,9 +420,23 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         canvas.translate(offX, offY)
         canvas.scale(scale, scale)
 
+        canvas.save()
+        if (land) {
+            canvas.translate(0f, W)
+            canvas.rotate(-90f)
+        }
         drawTable(canvas)
-        balls.filter { !it.inPocket }.forEach { drawBall(canvas, it) }
+        balls.filter { !it.inPocket }.forEach {
+            canvas.save()
+            if (land) canvas.rotate(90f, it.x, it.y)
+            drawBall(canvas, it)
+            canvas.restore()
+        }
         if (!moving && remaining() > 0 && canPlay()) drawAim(canvas)
+        canvas.restore()
+
+        canvas.translate(panelX, panelY)
+        canvas.scale(panelScale, panelScale)
         drawPowerBar(canvas)
         drawSpin(canvas)
 
