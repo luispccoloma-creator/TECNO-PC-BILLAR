@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
@@ -27,6 +28,7 @@ import org.json.JSONObject
 
 class MainActivity : Activity() {
     private var updating = false
+    private var online: Online? = null
     private val installAction = "com.tecnopc.billar.INSTALL"
 
     // Respuesta de Android mientras instala la actualizacion
@@ -77,6 +79,11 @@ class MainActivity : Activity() {
         root.addView(header)
 
         val table = PoolView(this) { shots, left, won ->
+            val room = online
+            if (room?.code != null) {
+                score.text = room.status(left)
+                return@PoolView
+            }
             var best = prefs.getInt("record", 0)
             if (won && (best == 0 || shots < best)) {
                 best = shots
@@ -89,6 +96,8 @@ class MainActivity : Activity() {
             else "Puntos: $points   Metidas: $potted de 15\nTiros: $shots   Récord: $record"
         }
         root.addView(table, LinearLayout.LayoutParams(-1, 0, 1f))
+        val room = Online(table) { toast(it) }
+        online = room
 
         val buttons = LinearLayout(this)
         fun button(s: String, action: () -> Unit) {
@@ -102,23 +111,43 @@ class MainActivity : Activity() {
         button("Nueva partida") {
             AlertDialog.Builder(this)
                 .setTitle("¿Empezar de nuevo?")
-                .setPositiveButton("Sí") { _, _ -> table.restart() }
+                .setPositiveButton("Sí") { _, _ ->
+                    if (room.code == null) table.restart() else room.newGame()
+                }
                 .setNegativeButton("No", null)
                 .show()
         }
         button("↶ Repetir tiro") {
-            if (!table.repeatShot()) toast("No hay un tiro para repetir")
+            if (room.code != null) toast("En línea no se puede repetir el tiro")
+            else if (!table.repeatShot()) toast("No hay un tiro para repetir")
         }
         menu.setOnClickListener {
             PopupMenu(this, menu).apply {
-                this.menu.add(0, 1, 0, "✓ Un jugador")
-                this.menu.add(0, 2, 1, "Varios en línea (próximamente)")
+                this.menu.add(0, 1, 0, "Un jugador")
+                this.menu.add(0, 2, 1, "Crear sala en línea")
+                this.menu.add(0, 6, 1, "Unirme a una sala")
                 this.menu.add(0, 4, 2, "Cambiar taco")
                 this.menu.add(0, 5, 3, if (table.soundOn) "Sonido: activado" else "Sonido: apagado")
                 this.menu.add(0, 3, 4, "↻ Actualizar")
                 setOnMenuItemClickListener { item ->
                     when (item.itemId) {
-                        2 -> toast("El juego en línea todavía no está disponible")
+                        1 -> {
+                            room.leave()
+                            table.restart()
+                        }
+                        2 -> room.create()
+                        6 -> {
+                            val input = EditText(this@MainActivity).apply {
+                                inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                                hint = "Código de 6 números"
+                            }
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("Unirme a una sala")
+                                .setView(input)
+                                .setPositiveButton("Entrar") { _, _ -> room.join(input.text.toString().trim()) }
+                                .setNegativeButton("Cancelar", null)
+                                .show()
+                        }
                         3 -> checkUpdate(true)
                         4 -> AlertDialog.Builder(this@MainActivity)
                             .setTitle("Elige tu taco")
@@ -146,6 +175,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        online?.leave()
         unregisterReceiver(installReceiver)
         super.onDestroy()
     }

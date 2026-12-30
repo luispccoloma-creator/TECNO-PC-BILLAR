@@ -37,6 +37,13 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
     private val balls = mutableListOf<Ball>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var scale = 1f
+    // Conexion con el juego en linea
+    var canPlay: () -> Boolean = { true }
+    var onShot: (Float, Float) -> Unit = { _, _ -> }
+    var onStop: (Int, Boolean) -> Unit = { _, _ -> }
+    private var remote = false
+    private var pending: String? = null
+    private var leftBefore = 15
     private val prefs = context.getSharedPreferences("billar", Context.MODE_PRIVATE)
     private val sonido = Sonido().apply { activo = prefs.getBoolean("sonido", true) }
     private var lastClack = 0L
@@ -104,6 +111,7 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         }
         shots = 0
         moving = false
+        pending = null
         charging = false
         power = 0f
         aimX = 0f
@@ -113,9 +121,47 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         invalidate()
     }
 
-    private fun remaining() = balls.count { it.number != 0 && !it.inPocket }
+    fun remaining() = balls.count { it.number != 0 && !it.inPocket }
 
     private fun report() = onChange(shots, remaining(), remaining() == 0)
+
+    fun refresh() {
+        report()
+        invalidate()
+    }
+
+    fun state() = balls.joinToString(";") { "${it.x},${it.y},${it.inPocket}" }
+
+    // Si las bolas aun se mueven, se aplica al terminar
+    fun load(data: String) {
+        if (moving) {
+            pending = data
+            return
+        }
+        pending = null
+        data.split(";").forEachIndexed { i, item ->
+            val p = item.split(",")
+            balls[i].x = p[0].toFloat()
+            balls[i].y = p[1].toFloat()
+            balls[i].inPocket = p[2].toBoolean()
+            balls[i].vx = 0f
+            balls[i].vy = 0f
+        }
+        saved = null
+        refresh()
+    }
+
+    fun remoteShot(vx: Float, vy: Float) {
+        moving = false
+        pending?.let { load(it) }
+        remote = true
+        balls[0].vx = vx
+        balls[0].vy = vy
+        sonido.tocar(sonido.taco)
+        moving = true
+        last = System.nanoTime()
+        invalidate()
+    }
 
     // Devuelve las bolas a donde estaban antes del ultimo tiro
     fun repeatShot(): Boolean {
@@ -143,7 +189,7 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (moving || remaining() == 0) return true
+        if (moving || remaining() == 0 || !canPlay()) return true
         val x = (e.x - offX) / scale
         val y = (e.y - offY) / scale
         when (e.action) {
@@ -190,6 +236,8 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
     }
 
     private fun shoot() {
+        remote = false
+        leftBefore = remaining()
         saved = balls.map { Triple(it.x, it.y, it.inPocket) }
         savedShots = shots
         balls[0].vx = aimX * power * MAX_SPEED
@@ -199,6 +247,7 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         moving = true
         last = System.nanoTime()
         report()
+        onShot(balls[0].vx, balls[0].vy)
     }
 
     private fun step(dt: Float) {
@@ -281,11 +330,14 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
             moving = false
             balls.forEach { it.vx = 0f; it.vy = 0f }
             // Penalidad: un tiro extra si cae la blanca
-            if (balls[0].inPocket) {
+            val cueIn = balls[0].inPocket
+            if (cueIn) {
                 shots++
                 returnCueBall()
             }
             report()
+            if (!remote) onStop(leftBefore - remaining(), cueIn)
+            pending?.let { load(it) }
         }
     }
 
@@ -297,7 +349,7 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
 
         drawTable(canvas)
         balls.filter { !it.inPocket }.forEach { drawBall(canvas, it) }
-        if (!moving && remaining() > 0) drawAim(canvas)
+        if (!moving && remaining() > 0 && canPlay()) drawAim(canvas)
         drawPowerBar(canvas)
 
         canvas.restore()
