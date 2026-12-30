@@ -83,8 +83,10 @@ class MainActivity : Activity() {
                 prefs.edit().putInt("record", best).apply()
             }
             val record = if (best == 0) "-" else best.toString()
-            score.text = if (won) "¡Ganaste en $shots tiros! Récord: $record"
-            else "Tiros: $shots   Bolas: $left   Récord: $record"
+            val potted = 15 - left
+            val points = potted * 10
+            score.text = if (won) "¡Ganaste! $points puntos en $shots tiros\nRécord: $record tiros"
+            else "Puntos: $points   Metidas: $potted de 15\nTiros: $shots   Récord: $record"
         }
         root.addView(table, LinearLayout.LayoutParams(-1, 0, 1f))
 

@@ -11,7 +11,11 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 import kotlin.math.min
 
 // La mesa mide 500 x 1000 unidades y se adapta a la pantalla
@@ -36,8 +40,7 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
     private val prefs = context.getSharedPreferences("billar", Context.MODE_PRIVATE)
     private val sonido = Sonido().apply { activo = prefs.getBoolean("sonido", true) }
     private var lastClack = 0L
-    private var touchX = 0f
-    private var touchY = 0f
+    private var touchAngle = 0f
 
     // Colores de cada taco: cana, empunadura, adorno
     val cueNames = arrayOf("Arce clásico", "Ébano y oro", "Carbono profesional", "Rubí", "Zafiro")
@@ -147,20 +150,14 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
             MotionEvent.ACTION_DOWN -> {
                 charging = x > W + 36
                 chargeStart = y
-                if (!charging) {
-                    touchX = x
-                    touchY = y
-                    aim(x, y)
-                }
+                // Tocar no mueve el taco: solo guarda donde esta el dedo
+                touchAngle = angle(x, y)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (charging) {
                     power = ((y - chargeStart) / MAX_PULL).coerceIn(0f, 1f)
-                } else if (hypot(x - touchX, y - touchY) > 6f) {
-                    // El temblor al levantar el dedo no mueve la linea
-                    touchX = x
-                    touchY = y
-                    aim(x, y)
+                } else {
+                    turn(x, y)
                 }
             }
             MotionEvent.ACTION_UP -> {
@@ -177,14 +174,19 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         return true
     }
 
-    private fun aim(x: Float, y: Float) {
-        val dx = x - balls[0].x
-        val dy = y - balls[0].y
-        val d = hypot(dx, dy)
-        if (d > 1f) {
-            aimX = dx / d
-            aimY = dy / d
-        }
+    // Angulo del dedo alrededor de la bola blanca
+    private fun angle(x: Float, y: Float) = atan2(y - balls[0].y, x - balls[0].x)
+
+    // Al arrastrar, el taco gira poco a poco desde donde estaba
+    private fun turn(x: Float, y: Float) {
+        val now = angle(x, y)
+        var delta = now - touchAngle
+        if (delta > PI) delta -= (2 * PI).toFloat()
+        if (delta < -PI) delta += (2 * PI).toFloat()
+        touchAngle = now
+        val new = atan2(aimY, aimX) + delta * 0.5f
+        aimX = cos(new)
+        aimY = sin(new)
     }
 
     private fun shoot() {
