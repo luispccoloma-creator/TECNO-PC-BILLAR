@@ -16,6 +16,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -65,7 +66,15 @@ class MainActivity : Activity() {
             textSize = 16f
             gravity = Gravity.CENTER
         }
-        root.addView(score)
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val menu = Button(this).apply {
+            text = "☰"
+            textSize = 22f
+            contentDescription = "Configuración"
+        }
+        header.addView(menu, LinearLayout.LayoutParams(dp(60), -2))
+        header.addView(score, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(header)
 
         val table = PoolView(this) { shots, left, won ->
             var best = prefs.getInt("record", 0)
@@ -95,7 +104,24 @@ class MainActivity : Activity() {
                 .setNegativeButton("No", null)
                 .show()
         }
-        button("↻ Actualizar") { checkUpdate(true) }
+        button("↶ Repetir tiro") {
+            if (!table.repeatShot()) toast("No hay un tiro para repetir")
+        }
+        menu.setOnClickListener {
+            PopupMenu(this, menu).apply {
+                this.menu.add(0, 1, 0, "✓ Un jugador")
+                this.menu.add(0, 2, 1, "Varios en línea (próximamente)")
+                this.menu.add(0, 3, 2, "↻ Actualizar")
+                setOnMenuItemClickListener { item ->
+                    when (item.itemId) {
+                        2 -> toast("El juego en línea todavía no está disponible")
+                        3 -> checkUpdate(true)
+                    }
+                    true
+                }
+                show()
+            }
+        }
         root.addView(buttons)
         setContentView(root)
 

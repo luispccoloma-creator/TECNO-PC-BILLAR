@@ -3,8 +3,12 @@ package com.tecnopc.billar
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.hypot
@@ -15,7 +19,8 @@ private const val W = 500f
 private const val H = 1000f
 private const val R = 14f
 private const val POCKET = 30f
-private const val MAX_PULL = 250f
+private const val MAX_PULL = 500f
+private const val BAR = 70f // espacio de la barra de fuerza
 private const val MAX_SPEED = 2400f
 
 class Ball(val number: Int, var x: Float, var y: Float) {
@@ -34,12 +39,14 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
     private var moving = false
     private var last = 0L
 
-    // Arrastre del dedo para apuntar
-    private var aiming = false
-    private var startX = 0f
-    private var startY = 0f
-    private var pullX = 0f
-    private var pullY = 0f
+    // Apuntar en la mesa y dar fuerza con la barra del costado
+    private var aimX = 0f
+    private var aimY = -1f
+    private var power = 0f
+    private var charging = false
+    private var chargeStart = 0f
+    private var saved: List<Triple<Float, Float, Boolean>>? = null
+    private var savedShots = 0
 
     private val pockets = listOf(
         0f to 0f, W to 0f, 0f to H / 2, W to H / 2, 0f to H, W to H)
@@ -63,7 +70,11 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         }
         shots = 0
         moving = false
-        aiming = false
+        charging = false
+        power = 0f
+        aimX = 0f
+        aimY = -1f
+        saved = null
         report()
         invalidate()
     }
@@ -72,10 +83,28 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
 
     private fun report() = onChange(shots, remaining(), remaining() == 0)
 
+    // Devuelve las bolas a donde estaban antes del ultimo tiro
+    fun repeatShot(): Boolean {
+        val before = saved ?: return false
+        if (moving) return false
+        balls.forEachIndexed { i, b ->
+            b.x = before[i].first
+            b.y = before[i].second
+            b.inPocket = before[i].third
+            b.vx = 0f
+            b.vy = 0f
+        }
+        shots = savedShots
+        saved = null
+        report()
+        invalidate()
+        return true
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
         val border = 40f
-        scale = min(w / (W + border * 2), h / (H + border * 2))
-        offX = (w - W * scale) / 2
+        scale = min(w / (W + border * 2 + BAR), h / (H + border * 2))
+        offX = (w - (W + BAR) * scale) / 2
         offY = (h - H * scale) / 2
     }
 
@@ -85,34 +114,50 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         val y = (e.y - offY) / scale
         when (e.action) {
             MotionEvent.ACTION_DOWN -> {
-                aiming = true
-                startX = x
-                startY = y
-                pullX = 0f
-                pullY = 0f
+                charging = x > W + 36
+                chargeStart = y
+                if (!charging) aim(x, y)
             }
             MotionEvent.ACTION_MOVE -> {
-                pullX = x - startX
-                pullY = y - startY
+                if (charging) {
+                    power = ((y - chargeStart) / MAX_PULL).coerceIn(0f, 1f)
+                } else {
+                    aim(x, y)
+                }
             }
             MotionEvent.ACTION_UP -> {
-                val pull = hypot(pullX, pullY)
-                // Un toque corto no dispara
-                if (aiming && pull > 15f) {
-                    val speed = min(pull, MAX_PULL) / MAX_PULL * MAX_SPEED
-                    balls[0].vx = -pullX / pull * speed
-                    balls[0].vy = -pullY / pull * speed
-                    shots++
-                    moving = true
-                    last = System.nanoTime()
-                    report()
-                }
-                aiming = false
+                if (charging && power > 0.04f) shoot()
+                charging = false
+                power = 0f
             }
-            MotionEvent.ACTION_CANCEL -> aiming = false
+            MotionEvent.ACTION_CANCEL -> {
+                charging = false
+                power = 0f
+            }
         }
         invalidate()
         return true
+    }
+
+    private fun aim(x: Float, y: Float) {
+        val dx = x - balls[0].x
+        val dy = y - balls[0].y
+        val d = hypot(dx, dy)
+        if (d > 1f) {
+            aimX = dx / d
+            aimY = dy / d
+        }
+    }
+
+    private fun shoot() {
+        saved = balls.map { Triple(it.x, it.y, it.inPocket) }
+        savedShots = shots
+        balls[0].vx = aimX * power * MAX_SPEED
+        balls[0].vy = aimY * power * MAX_SPEED
+        shots++
+        moving = true
+        last = System.nanoTime()
+        report()
     }
 
     private fun step(dt: Float) {
@@ -203,24 +248,78 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         canvas.translate(offX, offY)
         canvas.scale(scale, scale)
 
-        paint.style = Paint.Style.FILL
-        paint.color = Color.rgb(92, 52, 22)
-        canvas.drawRoundRect(RectF(-38f, -38f, W + 38, H + 38), 34f, 34f, paint)
-        paint.color = Color.rgb(12, 110, 62)
-        canvas.drawRect(0f, 0f, W, H, paint)
-        paint.color = Color.BLACK
-        pockets.forEach { canvas.drawCircle(it.first, it.second, POCKET, paint) }
-
+        drawTable(canvas)
         balls.filter { !it.inPocket }.forEach { drawBall(canvas, it) }
-        if (aiming && hypot(pullX, pullY) > 15f) drawAim(canvas)
+        if (!moving && remaining() > 0) drawAim(canvas)
+        drawPowerBar(canvas)
 
         canvas.restore()
         if (moving) postInvalidateOnAnimation()
     }
 
+    private fun rounded(canvas: Canvas, l: Float, t: Float, r: Float, b: Float, round: Float, color: Int) {
+        paint.color = color
+        canvas.drawRoundRect(RectF(l, t, r, b), round, round, paint)
+    }
+
+    // Banda de goma con los extremos en angulo
+    private fun cushion(canvas: Canvas, vararg p: Float) {
+        val path = Path()
+        path.moveTo(p[0], p[1])
+        for (i in 2 until p.size step 2) path.lineTo(p[i], p[i + 1])
+        path.close()
+        paint.color = Color.rgb(8, 92, 140)
+        canvas.drawPath(path, paint)
+    }
+
+    private fun drawTable(canvas: Canvas) {
+        paint.style = Paint.Style.FILL
+        // Marco de madera con brillo
+        paint.shader = LinearGradient(-38f, 0f, W + 38, H,
+            intArrayOf(Color.rgb(120, 62, 28), Color.rgb(64, 28, 12), Color.rgb(128, 68, 30)),
+            null, Shader.TileMode.CLAMP)
+        canvas.drawRoundRect(RectF(-38f, -38f, W + 38, H + 38), 40f, 40f, paint)
+        // Pano azul de torneo con luz al centro
+        paint.shader = RadialGradient(W / 2, H / 2, H * 0.62f,
+            Color.rgb(30, 148, 205), Color.rgb(10, 92, 145), Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, W, H, paint)
+        paint.shader = null
+
+        cushion(canvas, 24f, 0f, W - 24, 0f, W - 34, 9f, 34f, 9f)
+        cushion(canvas, 24f, H, W - 24, H, W - 34, H - 9, 34f, H - 9)
+        for ((a, b) in listOf(24f to H / 2 - 24, H / 2 + 24 to H - 24)) {
+            cushion(canvas, 0f, a, 9f, a + 10, 9f, b - 10, 0f, b)
+            cushion(canvas, W, a, W - 9, a + 10, W - 9, b - 10, W, b)
+        }
+
+        // Marcas de punteria en el marco
+        paint.color = Color.rgb(240, 232, 205)
+        for (i in 1..3) {
+            canvas.drawCircle(W * i / 4, -20f, 3.5f, paint)
+            canvas.drawCircle(W * i / 4, H + 20, 3.5f, paint)
+        }
+        for (i in intArrayOf(1, 2, 3, 5, 6, 7)) {
+            canvas.drawCircle(-20f, H * i / 8, 3.5f, paint)
+            canvas.drawCircle(W + 20, H * i / 8, 3.5f, paint)
+        }
+        // Linea de salida
+        paint.color = Color.argb(90, 255, 255, 255)
+        canvas.drawRect(9f, H * 0.75f, W - 9, H * 0.75f + 2, paint)
+
+        // Troneras con aro metalico
+        for ((x, y) in pockets) {
+            paint.color = Color.rgb(196, 164, 92)
+            canvas.drawCircle(x, y, POCKET + 4, paint)
+            paint.color = Color.rgb(5, 5, 5)
+            canvas.drawCircle(x, y, POCKET, paint)
+        }
+    }
+
     private fun drawBall(canvas: Canvas, b: Ball) {
         val color = colors[if (b.number > 8) b.number - 8 else b.number]
         paint.style = Paint.Style.FILL
+        paint.color = Color.argb(80, 0, 0, 0)
+        canvas.drawCircle(b.x + 3, b.y + 5, R, paint)
         // Las bolas 9 a 15 son rayadas
         paint.color = if (b.number > 8) Color.WHITE else color
         canvas.drawCircle(b.x, b.y, R, paint)
@@ -236,23 +335,21 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
             paint.textAlign = Paint.Align.CENTER
             canvas.drawText(b.number.toString(), b.x, b.y + 3.5f, paint)
         }
+        // Reflejo de luz
+        paint.color = Color.argb(150, 255, 255, 255)
+        canvas.drawCircle(b.x - 5, b.y - 6, 3f, paint)
     }
 
-    // Guia de tiro, taco y barra de fuerza
+    // Guia de tiro y taco
     private fun drawAim(canvas: Canvas) {
         val cue = balls[0]
-        val pull = hypot(pullX, pullY)
-        val dx = -pullX / pull
-        val dy = -pullY / pull
-        val power = min(pull, MAX_PULL) / MAX_PULL
-
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2.5f
-        paint.color = Color.argb(200, 255, 255, 255)
+        paint.strokeWidth = 2f
+        paint.color = Color.argb(220, 255, 255, 255)
         var t = R
-        while (t < H) {
-            val x = cue.x + dx * t
-            val y = cue.y + dy * t
+        while (t < H * 1.2f) {
+            val x = cue.x + aimX * t
+            val y = cue.y + aimY * t
             if (x < R || x > W - R || y < R || y > H - R) break
             if (balls.drop(1).any { !it.inPocket && hypot(it.x - x, it.y - y) < 2 * R }) {
                 canvas.drawCircle(x, y, R, paint)
@@ -260,16 +357,37 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
             }
             t += 4f
         }
-        canvas.drawLine(cue.x + dx * R, cue.y + dy * R, cue.x + dx * t, cue.y + dy * t, paint)
+        canvas.drawLine(cue.x + aimX * R, cue.y + aimY * R, cue.x + aimX * t, cue.y + aimY * t, paint)
 
-        paint.strokeWidth = 8f
-        paint.color = Color.rgb(222, 184, 135)
-        val back = R + 8 + power * 60
-        canvas.drawLine(cue.x - dx * back, cue.y - dy * back,
-            cue.x - dx * (back + 260), cue.y - dy * (back + 260), paint)
+        val back = R + 8 + power * 80
+        fun part(from: Float, to: Float, width: Float, color: Int) {
+            paint.strokeWidth = width
+            paint.color = color
+            canvas.drawLine(cue.x - aimX * from, cue.y - aimY * from,
+                cue.x - aimX * to, cue.y - aimY * to, paint)
+        }
+        part(back, back + 10, 6f, Color.rgb(60, 140, 220))
+        part(back + 10, back + 190, 7f, Color.rgb(226, 190, 135))
+        part(back + 190, back + 290, 9f, Color.rgb(45, 20, 10))
+    }
 
+    // Barra de fuerza: se jala hacia abajo y se suelta
+    private fun drawPowerBar(canvas: Canvas) {
+        val left = W + 52
+        val top = H / 2 - MAX_PULL / 2
+        val bottom = top + MAX_PULL
         paint.style = Paint.Style.FILL
-        paint.color = Color.rgb((255 * power).toInt(), (255 * (1 - power)).toInt(), 40)
-        canvas.drawRect(W + 12, H - H * power, W + 28, H, paint)
+        rounded(canvas, left, top, left + 46, bottom, 23f, Color.rgb(35, 45, 55))
+        paint.color = Color.rgb((255 * min(1f, power * 2)).toInt(),
+            (255 * min(1f, 2 - power * 2)).toInt(), 40)
+        canvas.drawRoundRect(RectF(left + 8, top + 8, left + 38,
+            top + 8 + (MAX_PULL - 16) * power), 15f, 15f, paint)
+        val knob = top + 23 + (MAX_PULL - 46) * power
+        paint.color = Color.WHITE
+        canvas.drawCircle(left + 23, knob, 19f, paint)
+        paint.textSize = 22f
+        paint.textAlign = Paint.Align.CENTER
+        canvas.drawText("Fuerza", left + 23, top - 14, paint)
+        canvas.drawText("${(power * 100).toInt()} %", left + 23, bottom + 30, paint)
     }
 }
