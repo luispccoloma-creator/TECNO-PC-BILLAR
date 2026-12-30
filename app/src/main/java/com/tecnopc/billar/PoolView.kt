@@ -33,6 +33,37 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
     private val balls = mutableListOf<Ball>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var scale = 1f
+    private val prefs = context.getSharedPreferences("billar", Context.MODE_PRIVATE)
+    private val sonido = Sonido().apply { activo = prefs.getBoolean("sonido", true) }
+    private var lastClack = 0L
+    private var touchX = 0f
+    private var touchY = 0f
+
+    // Colores de cada taco: cana, empunadura, adorno
+    val cueNames = arrayOf("Arce clásico", "Ébano y oro", "Carbono profesional", "Rubí", "Zafiro")
+    private val cueStyles = arrayOf(
+        intArrayOf(0xFFE6C48C.toInt(), 0xFF3A1A0A.toInt(), 0xFFF5EBD2.toInt()),
+        intArrayOf(0xFFD9B275.toInt(), 0xFF121010.toInt(), 0xFFD4AF37.toInt()),
+        intArrayOf(0xFF3C3F45.toInt(), 0xFF17181B.toInt(), 0xFFC8CDD6.toInt()),
+        intArrayOf(0xFFEBCB98.toInt(), 0xFF8E0F24.toInt(), 0xFFEFEFEF.toInt()),
+        intArrayOf(0xFFEBCB98.toInt(), 0xFF0E2C78.toInt(), 0xFF9FD8FF.toInt()))
+    var cueStyle = prefs.getInt("taco", 0).coerceIn(0, 4)
+        set(value) {
+            field = value
+            prefs.edit().putInt("taco", value).apply()
+            invalidate()
+        }
+    var soundOn: Boolean
+        get() = sonido.activo
+        set(value) {
+            sonido.activo = value
+            prefs.edit().putBoolean("sonido", value).apply()
+        }
+
+    override fun onDetachedFromWindow() {
+        sonido.liberar()
+        super.onDetachedFromWindow()
+    }
     private var offX = 0f
     private var offY = 0f
     private var shots = 0
@@ -116,12 +147,19 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
             MotionEvent.ACTION_DOWN -> {
                 charging = x > W + 36
                 chargeStart = y
-                if (!charging) aim(x, y)
+                if (!charging) {
+                    touchX = x
+                    touchY = y
+                    aim(x, y)
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (charging) {
                     power = ((y - chargeStart) / MAX_PULL).coerceIn(0f, 1f)
-                } else {
+                } else if (hypot(x - touchX, y - touchY) > 6f) {
+                    // El temblor al levantar el dedo no mueve la linea
+                    touchX = x
+                    touchY = y
                     aim(x, y)
                 }
             }
@@ -155,6 +193,7 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         balls[0].vx = aimX * power * MAX_SPEED
         balls[0].vy = aimY * power * MAX_SPEED
         shots++
+        sonido.tocar(sonido.taco, 0.2f + power * 0.4f)
         moving = true
         last = System.nanoTime()
         report()
@@ -168,6 +207,7 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
 
             if (pockets.any { hypot(b.x - it.first, b.y - it.second) < POCKET }) {
                 b.inPocket = true
+                sonido.tocar(sonido.tronera, 0.5f)
                 b.vx = 0f
                 b.vy = 0f
                 continue
@@ -204,6 +244,11 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
             b.y += ny * overlap
             val hit = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny
             if (hit > 0) {
+                val now = System.currentTimeMillis()
+                if (hit > 40f && now - lastClack > 45) {
+                    lastClack = now
+                    sonido.tocar(sonido.bola, hit / 2000f)
+                }
                 val push = hit * 0.97f
                 a.vx -= push * nx
                 a.vy -= push * ny
@@ -359,16 +404,44 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         }
         canvas.drawLine(cue.x + aimX * R, cue.y + aimY * R, cue.x + aimX * t, cue.y + aimY * t, paint)
 
+        // Taco grande que se afina hacia la punta
         val back = R + 8 + power * 80
-        fun part(from: Float, to: Float, width: Float, color: Int) {
-            paint.strokeWidth = width
+        val length = 520f
+        val style = cueStyles[cueStyle]
+        fun width(d: Float) = 6f + 12f * d / length
+        fun part(from: Float, to: Float, color: Int) {
+            val path = Path()
+            fun point(d: Float, side: Float, first: Boolean) {
+                val x = cue.x - aimX * (back + d) - aimY * side * width(d) / 2
+                val y = cue.y - aimY * (back + d) + aimX * side * width(d) / 2
+                if (first) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            point(from, 1f, true)
+            point(to, 1f, false)
+            point(to, -1f, false)
+            point(from, -1f, false)
+            path.close()
+            paint.style = Paint.Style.FILL
             paint.color = color
-            canvas.drawLine(cue.x - aimX * from, cue.y - aimY * from,
-                cue.x - aimX * to, cue.y - aimY * to, paint)
+            canvas.drawPath(path, paint)
         }
-        part(back, back + 10, 6f, Color.rgb(60, 140, 220))
-        part(back + 10, back + 190, 7f, Color.rgb(226, 190, 135))
-        part(back + 190, back + 290, 9f, Color.rgb(45, 20, 10))
+        part(0f, 7f, 0xFF3C8CDC.toInt())      // tiza
+        part(7f, 22f, 0xFFF4EFE2.toInt())     // casquillo
+        part(22f, 300f, style[0])             // cana
+        part(300f, 312f, style[2])
+        part(312f, 390f, style[1])
+        part(390f, 400f, style[2])
+        part(400f, 480f, 0xFF222222.toInt())  // agarre
+        part(480f, 490f, style[2])
+        part(490f, length, style[1])
+
+        // Brillo a lo largo del taco
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.5f
+        paint.color = Color.argb(110, 255, 255, 255)
+        canvas.drawLine(cue.x - aimX * (back + 22), cue.y - aimY * (back + 22),
+            cue.x - aimX * (back + length), cue.y - aimY * (back + length), paint)
+        paint.style = Paint.Style.FILL
     }
 
     // Barra de fuerza: se jala hacia abajo y se suelta

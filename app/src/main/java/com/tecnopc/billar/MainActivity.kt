@@ -111,11 +111,21 @@ class MainActivity : Activity() {
             PopupMenu(this, menu).apply {
                 this.menu.add(0, 1, 0, "✓ Un jugador")
                 this.menu.add(0, 2, 1, "Varios en línea (próximamente)")
-                this.menu.add(0, 3, 2, "↻ Actualizar")
+                this.menu.add(0, 4, 2, "Cambiar taco")
+                this.menu.add(0, 5, 3, if (table.soundOn) "Sonido: activado" else "Sonido: apagado")
+                this.menu.add(0, 3, 4, "↻ Actualizar")
                 setOnMenuItemClickListener { item ->
                     when (item.itemId) {
                         2 -> toast("El juego en línea todavía no está disponible")
                         3 -> checkUpdate(true)
+                        4 -> AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Elige tu taco")
+                            .setSingleChoiceItems(table.cueNames, table.cueStyle) { d, which ->
+                                table.cueStyle = which
+                                d.dismiss()
+                            }
+                            .show()
+                        5 -> table.soundOn = !table.soundOn
                     }
                     true
                 }
