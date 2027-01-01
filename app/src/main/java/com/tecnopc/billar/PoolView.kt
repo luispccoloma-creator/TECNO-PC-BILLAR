@@ -47,6 +47,8 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
     var spinY = 0f // positivo = arriba
         private set
     private var spinning = false
+    private var picking = false // bola de efecto grande abierta
+    private var pickTouch = false
     private var side = 0f
     private var follow = 0f
     // Conexion con el juego en linea
@@ -219,6 +221,10 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (moving || remaining() == 0 || !canPlay()) return true
+        if (picking) {
+            pickSpin(e)
+            return true
+        }
         val sx = (e.x - offX) / scale
         val sy = (e.y - offY) / scale
         // Posicion en la mesa y en los controles
@@ -229,16 +235,20 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         when (e.action) {
             MotionEvent.ACTION_DOWN -> {
                 spinning = hypot(u - (W + 75), v - H * 0.88f) < 55f
-                if (spinning) setSpin(u, v)
+                if (spinning) {
+                    picking = true
+                    pickTouch = false
+                    charging = false
+                    invalidate()
+                    return true
+                }
                 charging = !spinning && u > W + 36
                 chargeStart = v
                 // Tocar no mueve el taco: solo guarda donde esta el dedo
                 touchAngle = angle(x, y)
             }
             MotionEvent.ACTION_MOVE -> {
-                if (spinning) {
-                    setSpin(u, v)
-                } else if (charging) {
+                if (charging) {
                     power = ((v - chargeStart) / MAX_PULL).coerceIn(0f, 1f)
                 } else {
                     turn(x, y)
@@ -258,17 +268,48 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         return true
     }
 
-    private fun setSpin(x: Float, y: Float) {
-        var dx = (x - (W + 75)) / 30f
-        var dy = (H * 0.88f - y) / 30f
+    // Radio de la bola grande, segun el tamano de la pantalla
+    private fun pickRadius() = min(width, height) * 0.3f
+
+    private fun pickSpin(e: MotionEvent) {
+        if (e.action == MotionEvent.ACTION_DOWN) pickTouch = true
+        // Ignora el mismo toque que abrio la bola grande
+        if (!pickTouch) return
+        val r = pickRadius()
+        var dx = (e.x - width / 2f) / r
+        var dy = (height / 2f - e.y) / r
         val d = hypot(dx, dy)
-        if (d > 1f) {
-            dx /= d
-            dy /= d
+        if (d <= 1.4f && e.action != MotionEvent.ACTION_CANCEL) {
+            if (d > 1f) {
+                dx /= d
+                dy /= d
+            }
+            // Cerca del centro se queda sin efecto
+            spinX = if (d < 0.2f) 0f else dx
+            spinY = if (d < 0.2f) 0f else dy
         }
-        // Cerca del centro se queda sin efecto
-        spinX = if (d < 0.2f) 0f else dx
-        spinY = if (d < 0.2f) 0f else dy
+        if (e.action == MotionEvent.ACTION_UP || e.action == MotionEvent.ACTION_CANCEL) picking = false
+        invalidate()
+    }
+
+    private fun drawPicker(canvas: Canvas) {
+        val x = width / 2f
+        val y = height / 2f
+        val r = pickRadius()
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(170, 0, 0, 0)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        paint.color = Color.WHITE
+        canvas.drawCircle(x, y, r, paint)
+        paint.color = Color.argb(70, 0, 0, 0)
+        canvas.drawRect(x - r, y - 2, x + r, y + 2, paint)
+        canvas.drawRect(x - 2, y - r, x + 2, y + r, paint)
+        paint.color = Color.rgb(220, 30, 40)
+        canvas.drawCircle(x + spinX * r * 0.76f, y - spinY * r * 0.76f, r * 0.14f, paint)
+        paint.color = Color.WHITE
+        paint.textSize = r * 0.18f
+        paint.textAlign = Paint.Align.CENTER
+        canvas.drawText("Toca donde golpear la bola", x, y - r * 1.3f, paint)
     }
 
     // Angulo del dedo alrededor de la bola blanca
@@ -441,6 +482,7 @@ class PoolView(context: Context, private val onChange: (Int, Int, Boolean) -> Un
         drawSpin(canvas)
 
         canvas.restore()
+        if (picking) drawPicker(canvas)
         if (moving) postInvalidateOnAnimation()
     }
 
